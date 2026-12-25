@@ -2,17 +2,32 @@
 
 Complete REST API for network consumption monitoring and analysis.
 
+## ⚠️ IMPORTANT: Choose Your Version
+
+**Two versions available**:
+1. **CSV Version** (`consumption_api_complete.py`) - For CSV/Excel files
+2. **Database Version** (`consumption_api_database.py`) ⭐ - For MySQL/PostgreSQL
+
+**👉 Read `WHICH_VERSION_TO_USE.md` to decide!**
+
+Most production systems use the **database version**.
+
+---
+
 ## 🚀 Quick Start
 
+### For CSV Files:
 ```bash
-# 1. Install dependencies
 pip install -r requirements.txt
-
-# 2. Update data path in config.py
-# Edit DATA_FOLDER to point to your data files location
-
-# 3. Run the API
+# Update DATA_FOLDER in config.py
 python consumption_api_complete.py
+```
+
+### For Database (Recommended):
+```bash
+pip install -r requirements.txt
+# Update DB_CONFIG in consumption_api_database.py
+python consumption_api_database.py
 ```
 
 API will be available at: **http://localhost:5000**
