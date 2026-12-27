@@ -22,7 +22,7 @@ def build_timeseries_with_gaps(df, timestamp_col='timestamp', value_col='consump
     if df.empty:
         return []
     
-    df = df.sort_values(timestamp_col)
+    df = df.sort_values(timestamp_col).copy()
     timeseries = []
     prev_timestamp = None
     
@@ -56,117 +56,381 @@ def build_timeseries_with_gaps(df, timestamp_col='timestamp', value_col='consump
 
 
 # ============================================================================
-# CONSUMPTION SUMMARY FUNCTIONS
+# CONSUMPTION SUMMARY
 # ============================================================================
 
-def calculate_summary_statistics(periods_df):
+def calculate_summary_statistics(df):
     """
-    Calculate network-wide summary statistics
+    Calculate summary statistics from consumption data
     
-    Input: DataFrame with columns [timestamp, sanctioned_gb, consumed_gb]
-    Output: dict with summary metrics
+    Input: DataFrame with columns [timestamp, consumption_gb]
+    Output: dict with total, mean, max, min
     """
-    total_periods = len(periods_df)
-    violations = int((periods_df['consumed_gb'] > periods_df['sanctioned_gb']).sum())
-    violation_rate = (violations / total_periods * 100) if total_periods > 0 else 0.0
-    
-    consumption_statistics = [
-        {"x": "Average Sanctioned (GB)", "y": float(periods_df['sanctioned_gb'].mean())},
-        {"x": "Average Consumed (GB)", "y": float(periods_df['consumed_gb'].mean())},
-        {"x": "Maximum Consumed (GB)", "y": float(periods_df['consumed_gb'].max())},
-        {"x": "Minimum Consumed (GB)", "y": float(periods_df['consumed_gb'].min())}
-    ]
-    
-    # Overage statistics (only during violations)
-    periods_df['overage'] = periods_df['consumed_gb'] - periods_df['sanctioned_gb']
-    violation_df = periods_df[periods_df['overage'] > 0]
-    
-    overage_statistics = [
-        {"x": "Average Overage (GB)", "y": float(violation_df['overage'].mean()) if len(violation_df) > 0 else 0.0},
-        {"x": "Maximum Overage (GB)", "y": float(violation_df['overage'].max()) if len(violation_df) > 0 else 0.0}
-    ]
-    
-    # Hourly violation patterns
-    periods_df['hour'] = periods_df['timestamp'].dt.hour
-    hourly_violations = periods_df.groupby('hour').apply(
-        lambda x: int((x['consumed_gb'] > x['sanctioned_gb']).sum())
-    ).to_dict()
-    
-    worst_hour = int(max(hourly_violations, key=hourly_violations.get)) if hourly_violations else 0
+    if df.empty or 'consumption_gb' not in df.columns:
+        return {
+            'total': 0.0,
+            'mean': 0.0,
+            'max': 0.0,
+            'min': 0.0
+        }
     
     return {
-        "total_periods": total_periods,
-        "violations": violations,
-        "violation_rate_percent": float(violation_rate),
-        "consumption_statistics": consumption_statistics,
-        "overage_statistics": overage_statistics,
-        "worst_hour": worst_hour,
-        "hourly_violations": [
-            {"hour": hour, "count": count}
-            for hour, count in sorted(hourly_violations.items())
-        ]
-    }
-
-
-def calculate_node_summary(secondary_nodes_df, periods_df, threshold_poor=10.0):
-    """
-    Calculate node summary (total nodes, poor responders)
-    
-    Input:
-      - secondary_nodes_df: DataFrame with [timestamp, node_id, consumption_gb]
-      - periods_df: DataFrame with [timestamp, sanctioned_gb, consumed_gb]
-      - threshold_poor: Response rate threshold for "poor" classification
-    """
-    total_nodes = secondary_nodes_df['node_id'].nunique()
-    
-    # Count poor responders
-    poor_responders = 0
-    for node_id in secondary_nodes_df['node_id'].unique():
-        response_rate = calculate_response_to_control(
-            secondary_nodes_df[secondary_nodes_df['node_id'] == node_id],
-            periods_df
-        )
-        if response_rate['response_rate_percent'] < threshold_poor:
-            poor_responders += 1
-    
-    return {
-        "total_nodes": total_nodes,
-        "nodes_responding_poorly": poor_responders
+        'total': float(df['consumption_gb'].sum()),
+        'mean': float(df['consumption_gb'].mean()),
+        'max': float(df['consumption_gb'].max()),
+        'min': float(df['consumption_gb'].min())
     }
 
 
 # ============================================================================
-# NODE ANALYSIS FUNCTIONS
+# NODE STATISTICS
 # ============================================================================
 
-def calculate_node_statistics(node_df, periods_df):
+def calculate_node_statistics(node_df):
     """
     Calculate statistics for a single node
     
-    Input:
-      - node_df: DataFrame with [timestamp, consumption_gb]
-      - periods_df: DataFrame with [timestamp, consumed_gb]
-    Output: dict with 6 statistics
+    Input: DataFrame with [timestamp, consumption_gb]
+    Output: dict with statistics and analysis
     """
     if node_df.empty:
-        return None
+        return {
+            'total': 0.0,
+            'mean': 0.0,
+            'max': 0.0,
+            'min': 0.0,
+            'trend': 'INSUFFICIENT_DATA',
+            'consistency': 'UNKNOWN',
+            'peak_count': 0
+        }
     
-    consumption = node_df['consumption_gb']
+    # Basic stats
+    total = float(node_df['consumption_gb'].sum())
+    mean = float(node_df['consumption_gb'].mean())
+    max_val = float(node_df['consumption_gb'].max())
+    min_val = float(node_df['consumption_gb'].min())
     
-    # Share of primary calculation
-    total_consumed = periods_df['consumed_gb'].sum()
-    node_total = consumption.sum()
-    share_percent = (node_total / total_consumed * 100) if total_consumed > 0 else 0.0
+    # Trend
+    trend_data = calculate_trend(node_df)
+    trend = trend_data['direction']
     
-    return [
-        {"x": "Minimum Consumption (GB)", "y": float(consumption.min())},
-        {"x": "Maximum Consumption (GB)", "y": float(consumption.max())},
-        {"x": "Average Consumption (GB)", "y": float(consumption.mean())},
-        {"x": "Standard Deviation (GB)", "y": float(consumption.std())},
-        {"x": "Share of Primary (%)", "y": float(share_percent)},
-        {"x": "Total Consumption (GB)", "y": float(node_total)}
-    ]
+    # Consistency
+    consistency_data = calculate_consistency(node_df)
+    consistency = consistency_data['rating']
+    
+    # Peak count (values > mean + 1.5*std)
+    std = node_df['consumption_gb'].std()
+    threshold = mean + 1.5 * std
+    peak_count = int((node_df['consumption_gb'] > threshold).sum())
+    
+    return {
+        'total': total,
+        'mean': mean,
+        'max': max_val,
+        'min': min_val,
+        'trend': trend,
+        'consistency': consistency,
+        'peak_count': peak_count
+    }
 
+
+# ============================================================================
+# TREND ANALYSIS
+# ============================================================================
+
+def calculate_trend(df, threshold_positive=5.0, threshold_negative=-5.0):
+    """
+    Linear regression trend analysis
+    
+    Input: DataFrame with [timestamp, consumption_gb]
+    Output: dict with direction, slope, r_squared, confidence
+    """
+    if len(df) < 2:
+        return {
+            'direction': 'INSUFFICIENT_DATA',
+            'slope': 0.0,
+            'r_squared': 0.0,
+            'confidence': 'none'
+        }
+    
+    df_sorted = df.sort_values('timestamp').copy()
+    
+    # Convert timestamps to days since start
+    df_sorted['days'] = (df_sorted['timestamp'] - df_sorted['timestamp'].min()).dt.total_seconds() / 86400
+    
+    # Linear regression
+    slope, intercept, r_value, p_value, std_err = stats.linregress(
+        df_sorted['days'], 
+        df_sorted['consumption_gb']
+    )
+    
+    r_squared = r_value ** 2
+    
+    # Determine direction
+    if slope > threshold_positive:
+        direction = 'increasing'
+    elif slope < threshold_negative:
+        direction = 'decreasing'
+    else:
+        direction = 'stable'
+    
+    # Confidence based on R²
+    if r_squared > 0.7:
+        confidence = 'high'
+    elif r_squared > 0.4:
+        confidence = 'medium'
+    else:
+        confidence = 'low'
+    
+    return {
+        'direction': direction,
+        'slope': float(slope),
+        'r_squared': float(r_squared),
+        'confidence': confidence
+    }
+
+
+# ============================================================================
+# PEAK ANALYSIS
+# ============================================================================
+
+def calculate_peaks(df, top_n=10):
+    """
+    Identify top N peak consumption events
+    
+    Input: DataFrame with [timestamp, consumption_gb]
+    Output: list of dicts with timestamp, consumption_gb, rank
+    """
+    if df.empty:
+        return []
+    
+    # Sort by consumption descending
+    df_sorted = df.sort_values('consumption_gb', ascending=False).head(top_n)
+    
+    peaks = []
+    for rank, (_, row) in enumerate(df_sorted.iterrows(), start=1):
+        peaks.append({
+            'timestamp': int(row['timestamp'].timestamp() * 1000),
+            'consumption_gb': float(row['consumption_gb']),
+            'rank': rank
+        })
+    
+    return peaks
+
+
+# ============================================================================
+# CONSISTENCY ANALYSIS
+# ============================================================================
+
+def calculate_consistency(df, stability_threshold=25.0):
+    """
+    Calculate consumption consistency/stability
+    
+    Input: DataFrame with [consumption_gb]
+    Output: dict with cv, rating, stability, mean, std
+    """
+    if df.empty or len(df) < 2:
+        return {
+            'cv': 0.0,
+            'rating': 'UNKNOWN',
+            'stability': 'UNKNOWN',
+            'mean': 0.0,
+            'std': 0.0
+        }
+    
+    mean = float(df['consumption_gb'].mean())
+    std = float(df['consumption_gb'].std())
+    
+    # Coefficient of variation (CV)
+    cv = (std / mean * 100) if mean > 0 else 0.0
+    
+    # Rating based on CV
+    if cv < 15:
+        rating = 'very_stable'
+        stability = 'high'
+    elif cv < 25:
+        rating = 'stable'
+        stability = 'moderate'
+    elif cv < 40:
+        rating = 'moderate'
+        stability = 'low'
+    else:
+        rating = 'unstable'
+        stability = 'very_low'
+    
+    return {
+        'cv': float(cv),
+        'rating': rating,
+        'stability': stability,
+        'mean': mean,
+        'std': std
+    }
+
+
+# ============================================================================
+# RANKING ANALYSIS
+# ============================================================================
+
+def calculate_rankings(df):
+    """
+    Rank nodes by total consumption
+    
+    Input: DataFrame with [node, consumption_gb]
+    Output: list of dicts with rank, node, total_consumption_gb, percentage_of_total
+    """
+    if df.empty or 'node' not in df.columns:
+        return []
+    
+    # Group by node and sum
+    node_totals = df.groupby('node')['consumption_gb'].sum().reset_index()
+    node_totals.columns = ['node', 'total_consumption_gb']
+    
+    # Calculate percentages
+    total_all = node_totals['total_consumption_gb'].sum()
+    node_totals['percentage_of_total'] = (node_totals['total_consumption_gb'] / total_all * 100) if total_all > 0 else 0
+    
+    # Sort by total descending
+    node_totals = node_totals.sort_values('total_consumption_gb', ascending=False)
+    
+    # Add ranks
+    rankings = []
+    for rank, (_, row) in enumerate(node_totals.iterrows(), start=1):
+        rankings.append({
+            'rank': rank,
+            'node': row['node'],
+            'total_consumption_gb': float(row['total_consumption_gb']),
+            'percentage_of_total': float(row['percentage_of_total'])
+        })
+    
+    return rankings
+
+
+# ============================================================================
+# TEMPORAL PATTERN ANALYSIS
+# ============================================================================
+
+def calculate_temporal_patterns(df):
+    """
+    Calculate hourly consumption patterns
+    
+    Input: DataFrame with [timestamp, consumption_gb]
+    Output: dict with hourly_averages, peak_hours, low_hours
+    """
+    if df.empty:
+        return {
+            'hourly_averages': [],
+            'peak_hours': [],
+            'low_hours': []
+        }
+    
+    df_copy = df.copy()
+    df_copy['hour'] = df_copy['timestamp'].dt.hour
+    
+    # Calculate hourly averages
+    hourly_avg = df_copy.groupby('hour')['consumption_gb'].mean()
+    
+    hourly_averages = []
+    for hour in range(24):
+        if hour in hourly_avg.index:
+            hourly_averages.append({
+                'hour': hour,
+                'average_gb': float(hourly_avg[hour])
+            })
+        else:
+            hourly_averages.append({
+                'hour': hour,
+                'average_gb': 0.0
+            })
+    
+    # Identify peak hours (top 3)
+    if not hourly_avg.empty:
+        top_3_hours = hourly_avg.nlargest(3).index.tolist()
+        bottom_3_hours = hourly_avg.nsmallest(3).index.tolist()
+    else:
+        top_3_hours = []
+        bottom_3_hours = []
+    
+    return {
+        'hourly_averages': hourly_averages,
+        'peak_hours': [int(h) for h in top_3_hours],
+        'low_hours': [int(h) for h in bottom_3_hours]
+    }
+
+
+# ============================================================================
+# EFFICIENCY ANALYSIS
+# ============================================================================
+
+def calculate_efficiency(df):
+    """
+    Calculate efficiency metrics based on sanctioned vs consumed
+    
+    Input: DataFrame with [consumption_gb, sanctioned_gb]
+    Output: dict with utilization_rate, rating, waste, recommendations
+    """
+    if df.empty or 'sanctioned_gb' not in df.columns:
+        return {
+            'utilization_rate': 0.0,
+            'rating': 'unknown',
+            'waste': 0.0,
+            'recommendations': ['Insufficient data']
+        }
+    
+    total_consumed = df['consumption_gb'].sum()
+    total_sanctioned = df['sanctioned_gb'].sum()
+    
+    # Utilization rate
+    utilization_rate = (total_consumed / total_sanctioned * 100) if total_sanctioned > 0 else 0.0
+    
+    # Waste (unused sanctioned capacity)
+    waste = max(0, total_sanctioned - total_consumed)
+    
+    # Rating
+    if utilization_rate > 100:
+        rating = 'over_utilized'
+        recommendations = [
+            'Consumption exceeds sanctioned limit',
+            'Consider requesting limit increase',
+            'Review peak consumption periods'
+        ]
+    elif utilization_rate > 90:
+        rating = 'excellent'
+        recommendations = [
+            'High utilization efficiency',
+            'Monitor for potential breaches'
+        ]
+    elif utilization_rate > 75:
+        rating = 'good'
+        recommendations = [
+            'Good utilization efficiency',
+            'Some room for optimization'
+        ]
+    elif utilization_rate > 50:
+        rating = 'moderate'
+        recommendations = [
+            'Moderate utilization',
+            'Consider reducing sanctioned limit',
+            'Analyze low-usage periods'
+        ]
+    else:
+        rating = 'poor'
+        recommendations = [
+            'Low utilization efficiency',
+            'Significant waste detected',
+            'Review allocation strategy'
+        ]
+    
+    return {
+        'utilization_rate': float(utilization_rate),
+        'rating': rating,
+        'waste': float(waste),
+        'recommendations': recommendations
+    }
+
+
+# ============================================================================
+# RESPONSE TO CONTROL (for detailed analysis if needed)
+# ============================================================================
 
 def calculate_response_to_control(node_df, periods_df):
     """
@@ -177,7 +441,7 @@ def calculate_response_to_control(node_df, periods_df):
       - periods_df: DataFrame with [timestamp, sanctioned_gb]
     Output: dict with response metrics
     """
-    periods_df = periods_df.sort_values('timestamp')
+    periods_df = periods_df.sort_values('timestamp').copy()
     
     if len(periods_df) < 2:
         return {
@@ -239,418 +503,4 @@ def calculate_response_to_control(node_df, periods_df):
         'times_responded': int(times_responded),
         'total_opportunities': int(total_opportunities),
         'status': status
-    }
-
-
-def calculate_node_correlations(node_df, all_nodes_df):
-    """
-    Calculate Pearson correlation with all other nodes
-    
-    Input:
-      - node_df: DataFrame with [timestamp, consumption_gb] for target node
-      - all_nodes_df: DataFrame with [timestamp, node_id, consumption_gb] for all nodes
-    Output: dict with {node_id: correlation_coefficient}
-    """
-    correlations = {}
-    target_node_id = node_df['node_id'].iloc[0] if 'node_id' in node_df.columns else 'current'
-    
-    for other_node_id in all_nodes_df['node_id'].unique():
-        if other_node_id == target_node_id:
-            continue
-        
-        other_df = all_nodes_df[all_nodes_df['node_id'] == other_node_id]
-        
-        # Merge on timestamp
-        merged = pd.merge(
-            node_df[['timestamp', 'consumption_gb']],
-            other_df[['timestamp', 'consumption_gb']],
-            on='timestamp',
-            suffixes=('_node', '_other')
-        )
-        
-        if len(merged) > 1:
-            corr = merged['consumption_gb_node'].corr(merged['consumption_gb_other'])
-            if not pd.isna(corr):
-                correlations[other_node_id] = float(corr)
-    
-    return correlations
-
-
-def calculate_violation_contribution(node_df, periods_df):
-    """
-    Calculate node's average consumption during violation periods
-    
-    Input:
-      - node_df: DataFrame with [timestamp, consumption_gb]
-      - periods_df: DataFrame with [timestamp, sanctioned_gb, consumed_gb]
-    Output: float (average consumption during violations)
-    """
-    # Get violation periods
-    violation_df = periods_df[periods_df['consumed_gb'] > periods_df['sanctioned_gb']]
-    
-    if len(violation_df) == 0:
-        return 0.0
-    
-    # Get node consumption during those times
-    violation_times = violation_df['timestamp'].tolist()
-    node_violations = node_df[node_df['timestamp'].isin(violation_times)]
-    
-    if len(node_violations) == 0:
-        return 0.0
-    
-    return float(node_violations['consumption_gb'].mean())
-
-
-# ============================================================================
-# FIXED SHARE ANALYSIS
-# ============================================================================
-
-def calculate_fixed_share(secondary_nodes_df):
-    """
-    Classify nodes by consumption share
-    HIGH > 15%, MEDIUM 5-15%, LOW < 5%
-    
-    Input: DataFrame with [node_id, consumption_gb]
-    Output: list of dicts with share classification
-    """
-    # Calculate total consumption per node
-    node_totals = secondary_nodes_df.groupby('node_id')['consumption_gb'].sum()
-    total_all_nodes = node_totals.sum()
-    
-    results = []
-    for node_id, node_total in node_totals.items():
-        share_percent = (node_total / total_all_nodes * 100) if total_all_nodes > 0 else 0.0
-        
-        if share_percent > 15:
-            classification = "HIGH"
-        elif share_percent >= 5:
-            classification = "MEDIUM"
-        else:
-            classification = "LOW"
-        
-        results.append({
-            "node": node_id,
-            "share_percent": float(share_percent),
-            "class": classification
-        })
-    
-    return results
-
-
-# ============================================================================
-# RATIO ANALYSIS
-# ============================================================================
-
-def calculate_ratio_metrics(node_df, network_sanctioned_total):
-    """
-    Calculate consumption ratios and variation metrics
-    
-    Input:
-      - node_df: DataFrame with [consumption_gb]
-      - network_sanctioned_total: float (sum of sanctioned limits)
-    Output: dict with 3 ratio metrics
-    """
-    node_total = node_df['consumption_gb'].sum()
-    node_max = node_df['consumption_gb'].max()
-    node_avg = node_df['consumption_gb'].mean()
-    node_std = node_df['consumption_gb'].std()
-    
-    consumption_per_sanctioned = (node_total / network_sanctioned_total) if network_sanctioned_total > 0 else 0.0
-    peak_to_average = (node_max / node_avg) if node_avg > 0 else 0.0
-    variation_coefficient = (node_std / node_avg) if node_avg > 0 else 0.0
-    
-    return {
-        "consumption_per_sanctioned_unit": float(consumption_per_sanctioned),
-        "peak_to_average": float(peak_to_average),
-        "variation_coefficient": float(variation_coefficient)
-    }
-
-
-# ============================================================================
-# TREND ANALYSIS
-# ============================================================================
-
-def calculate_trend(node_df, threshold_positive=5.0, threshold_negative=-5.0):
-    """
-    Linear regression trend analysis
-    INCREASING if rate > threshold_positive GB/day
-    DECREASING if rate < threshold_negative GB/day
-    STABLE otherwise
-    
-    Input: DataFrame with [timestamp, consumption_gb]
-    Output: dict with trend classification and growth rate
-    """
-    if len(node_df) < 2:
-        return {
-            "trend": "INSUFFICIENT_DATA",
-            "rate_gb_per_day": 0.0,
-            "growth_rank": 0
-        }
-    
-    df = node_df.sort_values('timestamp').copy()
-    df['days'] = (df['timestamp'] - df['timestamp'].min()).dt.total_seconds() / 86400
-    
-    # Linear regression
-    slope, intercept, r_value, p_value, std_err = stats.linregress(df['days'], df['consumption_gb'])
-    rate_gb_per_day = float(slope)
-    
-    # Classify
-    if rate_gb_per_day > threshold_positive:
-        trend = "INCREASING"
-    elif rate_gb_per_day < threshold_negative:
-        trend = "DECREASING"
-    else:
-        trend = "STABLE"
-    
-    return {
-        "trend": trend,
-        "rate_gb_per_day": rate_gb_per_day
-    }
-
-
-def rank_nodes_by_growth(all_nodes_df, threshold_positive=5.0, threshold_negative=-5.0):
-    """
-    Calculate growth ranks for all nodes
-    
-    Input: DataFrame with [node_id, timestamp, consumption_gb]
-    Output: dict mapping node_id to growth_rank
-    """
-    growth_rates = []
-    
-    for node_id in all_nodes_df['node_id'].unique():
-        node_df = all_nodes_df[all_nodes_df['node_id'] == node_id]
-        trend_data = calculate_trend(node_df, threshold_positive, threshold_negative)
-        growth_rates.append((node_id, trend_data['rate_gb_per_day']))
-    
-    # Sort by growth rate descending
-    growth_rates_sorted = sorted(growth_rates, key=lambda x: x[1], reverse=True)
-    
-    # Create rank mapping
-    rank_map = {node_id: rank + 1 for rank, (node_id, _) in enumerate(growth_rates_sorted)}
-    
-    return rank_map
-
-
-# ============================================================================
-# PEAKS ANALYSIS
-# ============================================================================
-
-def calculate_peaks(node_df, top_n=5):
-    """
-    Identify top N peak and off-peak periods
-    
-    Input: DataFrame with [timestamp, consumption_gb]
-    Output: dict with peak_periods, off_peak_periods, ratio
-    """
-    if len(node_df) < top_n:
-        top_n = len(node_df)
-    
-    # Sort by consumption
-    peaks_df = node_df.sort_values('consumption_gb', ascending=False).head(top_n)
-    offpeaks_df = node_df.sort_values('consumption_gb', ascending=True).head(top_n)
-    
-    peak_periods = [
-        {"x": int(row['timestamp'].timestamp() * 1000), "y": float(row['consumption_gb'])}
-        for _, row in peaks_df.iterrows()
-    ]
-    
-    off_peak_periods = [
-        {"x": int(row['timestamp'].timestamp() * 1000), "y": float(row['consumption_gb'])}
-        for _, row in offpeaks_df.iterrows()
-    ]
-    
-    # Calculate ratio
-    avg_peak = peaks_df['consumption_gb'].mean()
-    avg_offpeak = offpeaks_df['consumption_gb'].mean()
-    ratio = (avg_peak / avg_offpeak) if avg_offpeak > 0 else 0.0
-    
-    return {
-        "peak_periods": peak_periods,
-        "off_peak_periods": off_peak_periods,
-        "peak_to_off_peak_ratio": float(ratio)
-    }
-
-
-# ============================================================================
-# CONSISTENCY ANALYSIS
-# ============================================================================
-
-def calculate_consistency(node_df, stability_threshold=25.0):
-    """
-    Calculate consumption consistency/stability
-    STABLE if std/mean% < threshold
-    ERRATIC otherwise
-    
-    Input: DataFrame with [consumption_gb]
-    Output: dict with consistency metrics
-    """
-    std_gb = float(node_df['consumption_gb'].std())
-    mean_gb = float(node_df['consumption_gb'].mean())
-    
-    std_percent_of_mean = (std_gb / mean_gb * 100) if mean_gb > 0 else 0.0
-    pattern = "STABLE" if std_percent_of_mean < stability_threshold else "ERRATIC"
-    
-    return {
-        "std_gb": std_gb,
-        "std_percent_of_mean": float(std_percent_of_mean),
-        "pattern": pattern
-    }
-
-
-# ============================================================================
-# RANKING ANALYSIS
-# ============================================================================
-
-def calculate_rankings(all_nodes_df, periods_df):
-    """
-    Rank nodes by total, average, and violation contribution
-    
-    Input:
-      - all_nodes_df: DataFrame with [node_id, consumption_gb]
-      - periods_df: DataFrame with [timestamp, sanctioned_gb, consumed_gb]
-    Output: list of dicts with rankings and percentiles
-    """
-    node_metrics = []
-    
-    for node_id in all_nodes_df['node_id'].unique():
-        node_df = all_nodes_df[all_nodes_df['node_id'] == node_id]
-        total = node_df['consumption_gb'].sum()
-        average = node_df['consumption_gb'].mean()
-        violation_contrib = calculate_violation_contribution(node_df, periods_df)
-        
-        node_metrics.append({
-            'node_id': node_id,
-            'total': total,
-            'average': average,
-            'violation': violation_contrib
-        })
-    
-    # Create rankings
-    sorted_by_total = sorted(node_metrics, key=lambda x: x['total'], reverse=True)
-    sorted_by_average = sorted(node_metrics, key=lambda x: x['average'], reverse=True)
-    sorted_by_violation = sorted(node_metrics, key=lambda x: x['violation'], reverse=True)
-    
-    rank_total = {m['node_id']: i + 1 for i, m in enumerate(sorted_by_total)}
-    rank_average = {m['node_id']: i + 1 for i, m in enumerate(sorted_by_average)}
-    rank_violation = {m['node_id']: i + 1 for i, m in enumerate(sorted_by_violation)}
-    
-    N = len(node_metrics)
-    results = []
-    
-    for metric in node_metrics:
-        node_id = metric['node_id']
-        r_total = rank_total[node_id]
-        percentile = ((N - r_total) / (N - 1) * 100) if N > 1 else 100.0
-        
-        results.append({
-            "node": node_id,
-            "rank_total": r_total,
-            "rank_average": rank_average[node_id],
-            "rank_violation": rank_violation[node_id],
-            "percentile": float(percentile)
-        })
-    
-    return results
-
-
-# ============================================================================
-# TEMPORAL ANALYSIS
-# ============================================================================
-
-def calculate_temporal_patterns(all_nodes_df):
-    """
-    Calculate day-of-week and hourly consumption patterns
-    
-    Input: DataFrame with [timestamp, consumption_gb]
-    Output: dict with day_of_week, heatmap, weekday/weekend averages
-    """
-    df = all_nodes_df.copy()
-    df['day_of_week'] = df['timestamp'].dt.day_name()
-    df['hour'] = df['timestamp'].dt.hour
-    
-    # Day of week pattern
-    day_order = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
-    day_averages = df.groupby('day_of_week')['consumption_gb'].mean()
-    
-    day_of_week = []
-    for day in day_order:
-        if day in day_averages.index:
-            day_of_week.append({
-                "day": day[:3].upper(),
-                "average_gb": float(day_averages[day])
-            })
-    
-    # Heatmap (day x hour)
-    heatmap_data = df.groupby(['day_of_week', 'hour'])['consumption_gb'].mean().reset_index()
-    heatmap = []
-    for _, row in heatmap_data.iterrows():
-        heatmap.append({
-            "day": row['day_of_week'][:3].upper(),
-            "hour": int(row['hour']),
-            "average_gb": float(row['consumption_gb'])
-        })
-    
-    # Weekday vs weekend
-    df['is_weekday'] = df['day_of_week'].isin(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'])
-    weekday_avg = float(df[df['is_weekday']]['consumption_gb'].mean())
-    weekend_avg = float(df[~df['is_weekday']]['consumption_gb'].mean())
-    difference_percent = ((weekend_avg - weekday_avg) / weekday_avg * 100) if weekday_avg > 0 else 0.0
-    
-    return {
-        "day_of_week": day_of_week,
-        "heatmap": heatmap,
-        "weekday_average_gb": weekday_avg,
-        "weekend_average_gb": weekend_avg,
-        "difference_percent": float(difference_percent)
-    }
-
-
-# ============================================================================
-# EFFICIENCY ANALYSIS
-# ============================================================================
-
-def calculate_efficiency(node_df, periods_df, all_nodes_df):
-    """
-    Calculate efficiency metrics using proportional limit allocation
-    
-    Input:
-      - node_df: DataFrame with [timestamp, consumption_gb]
-      - periods_df: DataFrame with [timestamp, sanctioned_gb]
-      - all_nodes_df: DataFrame with all nodes to calculate proportions
-    Output: dict with efficiency metrics
-    """
-    # Calculate proportional limit
-    all_node_averages = all_nodes_df.groupby('node_id')['consumption_gb'].mean()
-    sum_all_averages = all_node_averages.sum()
-    
-    node_id = node_df['node_id'].iloc[0] if 'node_id' in node_df.columns else 'current'
-    node_avg = all_node_averages.get(node_id, node_df['consumption_gb'].mean())
-    node_proportion = node_avg / sum_all_averages if sum_all_averages > 0 else 0.0
-    
-    # Merge with periods to get sanctioned limits
-    merged = pd.merge(node_df, periods_df[['timestamp', 'sanctioned_gb']], on='timestamp', how='inner')
-    
-    if len(merged) == 0:
-        return {
-            "within_limit_percent": 0.0,
-            "violation_frequency": 0,
-            "average_overage_gb": 0.0
-        }
-    
-    merged['node_limit'] = merged['sanctioned_gb'] * node_proportion
-    
-    # Calculate metrics
-    within_limit = (merged['consumption_gb'] <= merged['node_limit']).sum()
-    within_limit_percent = (within_limit / len(merged) * 100) if len(merged) > 0 else 0.0
-    
-    violation_count = (merged['consumption_gb'] > merged['node_limit']).sum()
-    
-    merged['overage'] = merged['consumption_gb'] - merged['node_limit']
-    overage_data = merged[merged['overage'] > 0]
-    avg_overage = float(overage_data['overage'].mean()) if len(overage_data) > 0 else 0.0
-    
-    return {
-        "within_limit_percent": float(within_limit_percent),
-        "violation_frequency": int(violation_count),
-        "average_overage_gb": avg_overage
     }
