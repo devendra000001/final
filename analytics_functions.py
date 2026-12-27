@@ -1,6 +1,6 @@
 """
-Network Consumption Analytics - Function Blocks
-Pure calculation functions - no data loading, just analytics logic
+Analytics Functions for Network Consumption
+All the calculation logic separated from API
 """
 
 import pandas as pd
@@ -9,15 +9,11 @@ from datetime import datetime, timedelta
 from scipy import stats
 
 
-# ============================================================================
-# HELPER FUNCTIONS
-# ============================================================================
-
+# Helper function to build timeseries with gap detection
 def build_timeseries_with_gaps(df, timestamp_col='timestamp', value_col='consumption_gb'):
     """
-    Build time series with gap markers
-    - Gap > 60 min: null marker at previous point + 15 minutes
-    - Single data point: null marker 10 minutes after
+    Creates a timeseries array with gap markers
+    If there's a gap > 60 minutes, adds a null marker at previous point + 15 min
     """
     if df.empty:
         return []
@@ -31,10 +27,11 @@ def build_timeseries_with_gaps(df, timestamp_col='timestamp', value_col='consump
         value = row[value_col]
         epoch_ms = int(timestamp.timestamp() * 1000)
         
-        # Add gap marker if gap > 60 minutes
+        # check for gaps
         if prev_timestamp and not pd.isna(value):
             gap_minutes = (timestamp - prev_timestamp).total_seconds() / 60
             if gap_minutes > 60:
+                # add a null marker 15 min after previous point
                 gap_marker_ts = int((prev_timestamp + timedelta(minutes=15)).timestamp() * 1000)
                 timeseries.append({"x": gap_marker_ts, "y": None})
         
@@ -46,25 +43,18 @@ def build_timeseries_with_gaps(df, timestamp_col='timestamp', value_col='consump
         if not pd.isna(value):
             prev_timestamp = timestamp
     
-    # Single data point handling
+    # handle single data point case
     valid_points = [t for t in timeseries if t['y'] is not None]
     if len(valid_points) == 1:
-        null_marker_ts = valid_points[0]['x'] + (10 * 60 * 1000)
+        null_marker_ts = valid_points[0]['x'] + (10 * 60 * 1000)  # 10 min after
         timeseries.append({"x": null_marker_ts, "y": None})
     
     return timeseries
 
 
-# ============================================================================
-# CONSUMPTION SUMMARY
-# ============================================================================
-
 def calculate_summary_statistics(df):
     """
-    Calculate summary statistics from consumption data
-    
-    Input: DataFrame with columns [timestamp, consumption_gb]
-    Output: dict with total, mean, max, min
+    Basic summary stats - total, mean, max, min
     """
     if df.empty or 'consumption_gb' not in df.columns:
         return {
@@ -82,16 +72,10 @@ def calculate_summary_statistics(df):
     }
 
 
-# ============================================================================
-# NODE STATISTICS
-# ============================================================================
-
 def calculate_node_statistics(node_df):
     """
-    Calculate statistics for a single node
-    
-    Input: DataFrame with [timestamp, consumption_gb]
-    Output: dict with statistics and analysis
+    Calculate stats for a single node
+    Returns total, mean, max, min, trend, consistency, peak count
     """
     if node_df.empty:
         return {
@@ -104,21 +88,21 @@ def calculate_node_statistics(node_df):
             'peak_count': 0
         }
     
-    # Basic stats
+    # basic stats
     total = float(node_df['consumption_gb'].sum())
     mean = float(node_df['consumption_gb'].mean())
     max_val = float(node_df['consumption_gb'].max())
     min_val = float(node_df['consumption_gb'].min())
     
-    # Trend
+    # get trend
     trend_data = calculate_trend(node_df)
     trend = trend_data['direction']
     
-    # Consistency
+    # get consistency rating
     consistency_data = calculate_consistency(node_df)
     consistency = consistency_data['rating']
     
-    # Peak count (values > mean + 1.5*std)
+    # count peaks (values above mean + 1.5 * std deviation)
     std = node_df['consumption_gb'].std()
     threshold = mean + 1.5 * std
     peak_count = int((node_df['consumption_gb'] > threshold).sum())
@@ -134,16 +118,10 @@ def calculate_node_statistics(node_df):
     }
 
 
-# ============================================================================
-# TREND ANALYSIS
-# ============================================================================
-
 def calculate_trend(df, threshold_positive=5.0, threshold_negative=-5.0):
     """
     Linear regression trend analysis
-    
-    Input: DataFrame with [timestamp, consumption_gb]
-    Output: dict with direction, slope, r_squared, confidence
+    Uses scipy to calculate slope and R-squared
     """
     if len(df) < 2:
         return {
@@ -155,10 +133,10 @@ def calculate_trend(df, threshold_positive=5.0, threshold_negative=-5.0):
     
     df_sorted = df.sort_values('timestamp').copy()
     
-    # Convert timestamps to days since start
+    # convert timestamps to days since start for regression
     df_sorted['days'] = (df_sorted['timestamp'] - df_sorted['timestamp'].min()).dt.total_seconds() / 86400
     
-    # Linear regression
+    # run linear regression
     slope, intercept, r_value, p_value, std_err = stats.linregress(
         df_sorted['days'], 
         df_sorted['consumption_gb']
@@ -166,7 +144,7 @@ def calculate_trend(df, threshold_positive=5.0, threshold_negative=-5.0):
     
     r_squared = r_value ** 2
     
-    # Determine direction
+    # classify trend direction
     if slope > threshold_positive:
         direction = 'increasing'
     elif slope < threshold_negative:
@@ -174,7 +152,7 @@ def calculate_trend(df, threshold_positive=5.0, threshold_negative=-5.0):
     else:
         direction = 'stable'
     
-    # Confidence based on R²
+    # determine confidence level based on r-squared
     if r_squared > 0.7:
         confidence = 'high'
     elif r_squared > 0.4:
@@ -190,21 +168,14 @@ def calculate_trend(df, threshold_positive=5.0, threshold_negative=-5.0):
     }
 
 
-# ============================================================================
-# PEAK ANALYSIS
-# ============================================================================
-
 def calculate_peaks(df, top_n=10):
     """
-    Identify top N peak consumption events
-    
-    Input: DataFrame with [timestamp, consumption_gb]
-    Output: list of dicts with timestamp, consumption_gb, rank
+    Find the top N peak consumption events
     """
     if df.empty:
         return []
     
-    # Sort by consumption descending
+    # sort by consumption value, highest first
     df_sorted = df.sort_values('consumption_gb', ascending=False).head(top_n)
     
     peaks = []
@@ -218,16 +189,10 @@ def calculate_peaks(df, top_n=10):
     return peaks
 
 
-# ============================================================================
-# CONSISTENCY ANALYSIS
-# ============================================================================
-
 def calculate_consistency(df, stability_threshold=25.0):
     """
-    Calculate consumption consistency/stability
-    
-    Input: DataFrame with [consumption_gb]
-    Output: dict with cv, rating, stability, mean, std
+    Measure how consistent/stable consumption is
+    Uses coefficient of variation (CV = std/mean * 100)
     """
     if df.empty or len(df) < 2:
         return {
@@ -241,10 +206,10 @@ def calculate_consistency(df, stability_threshold=25.0):
     mean = float(df['consumption_gb'].mean())
     std = float(df['consumption_gb'].std())
     
-    # Coefficient of variation (CV)
+    # coefficient of variation
     cv = (std / mean * 100) if mean > 0 else 0.0
     
-    # Rating based on CV
+    # classify based on CV value
     if cv < 15:
         rating = 'very_stable'
         stability = 'high'
@@ -267,32 +232,25 @@ def calculate_consistency(df, stability_threshold=25.0):
     }
 
 
-# ============================================================================
-# RANKING ANALYSIS
-# ============================================================================
-
 def calculate_rankings(df):
     """
     Rank nodes by total consumption
-    
-    Input: DataFrame with [node, consumption_gb]
-    Output: list of dicts with rank, node, total_consumption_gb, percentage_of_total
     """
     if df.empty or 'node' not in df.columns:
         return []
     
-    # Group by node and sum
+    # sum consumption per node
     node_totals = df.groupby('node')['consumption_gb'].sum().reset_index()
     node_totals.columns = ['node', 'total_consumption_gb']
     
-    # Calculate percentages
+    # calculate percentage of total
     total_all = node_totals['total_consumption_gb'].sum()
     node_totals['percentage_of_total'] = (node_totals['total_consumption_gb'] / total_all * 100) if total_all > 0 else 0
     
-    # Sort by total descending
+    # sort descending
     node_totals = node_totals.sort_values('total_consumption_gb', ascending=False)
     
-    # Add ranks
+    # build rankings list
     rankings = []
     for rank, (_, row) in enumerate(node_totals.iterrows(), start=1):
         rankings.append({
@@ -305,16 +263,10 @@ def calculate_rankings(df):
     return rankings
 
 
-# ============================================================================
-# TEMPORAL PATTERN ANALYSIS
-# ============================================================================
-
 def calculate_temporal_patterns(df):
     """
-    Calculate hourly consumption patterns
-    
-    Input: DataFrame with [timestamp, consumption_gb]
-    Output: dict with hourly_averages, peak_hours, low_hours
+    Analyze hourly consumption patterns
+    Returns hourly averages and identifies peak/low hours
     """
     if df.empty:
         return {
@@ -326,9 +278,10 @@ def calculate_temporal_patterns(df):
     df_copy = df.copy()
     df_copy['hour'] = df_copy['timestamp'].dt.hour
     
-    # Calculate hourly averages
+    # calculate average consumption per hour
     hourly_avg = df_copy.groupby('hour')['consumption_gb'].mean()
     
+    # build hourly averages for all 24 hours
     hourly_averages = []
     for hour in range(24):
         if hour in hourly_avg.index:
@@ -342,7 +295,7 @@ def calculate_temporal_patterns(df):
                 'average_gb': 0.0
             })
     
-    # Identify peak hours (top 3)
+    # find top 3 peak hours and bottom 3 low hours
     if not hourly_avg.empty:
         top_3_hours = hourly_avg.nlargest(3).index.tolist()
         bottom_3_hours = hourly_avg.nsmallest(3).index.tolist()
@@ -357,16 +310,9 @@ def calculate_temporal_patterns(df):
     }
 
 
-# ============================================================================
-# EFFICIENCY ANALYSIS
-# ============================================================================
-
 def calculate_efficiency(df):
     """
-    Calculate efficiency metrics based on sanctioned vs consumed
-    
-    Input: DataFrame with [consumption_gb, sanctioned_gb]
-    Output: dict with utilization_rate, rating, waste, recommendations
+    Calculate efficiency based on sanctioned vs consumed
     """
     if df.empty or 'sanctioned_gb' not in df.columns:
         return {
@@ -379,13 +325,13 @@ def calculate_efficiency(df):
     total_consumed = df['consumption_gb'].sum()
     total_sanctioned = df['sanctioned_gb'].sum()
     
-    # Utilization rate
+    # calculate utilization percentage
     utilization_rate = (total_consumed / total_sanctioned * 100) if total_sanctioned > 0 else 0.0
     
-    # Waste (unused sanctioned capacity)
+    # calculate waste (unused capacity)
     waste = max(0, total_sanctioned - total_consumed)
     
-    # Rating
+    # rate and recommend based on utilization
     if utilization_rate > 100:
         rating = 'over_utilized'
         recommendations = [
@@ -428,18 +374,11 @@ def calculate_efficiency(df):
     }
 
 
-# ============================================================================
-# RESPONSE TO CONTROL (for detailed analysis if needed)
-# ============================================================================
-
+# Additional helper function for response-to-control analysis (if needed)
 def calculate_response_to_control(node_df, periods_df):
     """
-    Calculate how node responds when sanctioned limits are reduced
-    
-    Input:
-      - node_df: DataFrame with [timestamp, consumption_gb]
-      - periods_df: DataFrame with [timestamp, sanctioned_gb]
-    Output: dict with response metrics
+    Check how a node responds when sanctioned limits are reduced
+    Not currently used in API but keeping it here for future use
     """
     periods_df = periods_df.sort_values('timestamp').copy()
     
@@ -451,7 +390,7 @@ def calculate_response_to_control(node_df, periods_df):
             'status': 'INSUFFICIENT_DATA'
         }
     
-    # Find sanctioned reductions
+    # find periods where sanctioned was reduced
     periods_df['sanctioned_change'] = periods_df['sanctioned_gb'].diff()
     reductions = periods_df[periods_df['sanctioned_change'] < -0.001]
     
@@ -467,7 +406,7 @@ def calculate_response_to_control(node_df, periods_df):
     total_opportunities = 0
     
     for idx, reduction_row in reductions.iterrows():
-        # Get previous period
+        # get previous period
         prev_periods = periods_df[periods_df['timestamp'] < reduction_row['timestamp']]
         if len(prev_periods) == 0:
             continue
@@ -475,7 +414,7 @@ def calculate_response_to_control(node_df, periods_df):
         prev_time = prev_periods.iloc[-1]['timestamp']
         curr_time = reduction_row['timestamp']
         
-        # Get node consumption at both times
+        # check node consumption at both times
         node_prev = node_df[node_df['timestamp'] == prev_time]
         node_curr = node_df[node_df['timestamp'] == curr_time]
         
@@ -490,7 +429,7 @@ def calculate_response_to_control(node_df, periods_df):
     
     response_rate = (times_responded / total_opportunities * 100) if total_opportunities > 0 else 0.0
     
-    # Classify
+    # classify response quality
     if response_rate >= 30:
         status = 'GOOD'
     elif response_rate >= 10:

@@ -1,6 +1,6 @@
 """
 Network Consumption Analytics API
-Single unified endpoint - routes based on analysis_type in payload
+Main API file - handles all analysis requests
 """
 
 from flask import Flask, request, jsonify
@@ -9,28 +9,30 @@ import pandas as pd
 import time
 import traceback
 
-# Import all function blocks
+# import the analytics functions
 from analytics_functions import *
 
 app = Flask(__name__)
 app.config['SECRET_KEY'] = 'network-consumption-analysis-2024'
 
-# Cache
+# simple cache implementation
 response_cache = {}
-CACHE_DURATION = 5
+CACHE_DURATION = 5  # cache for 5 seconds
 
 
 def cache_page(timeout=5):
-    """Cache responses for specified timeout"""
+    """Cache responses to avoid recalculating same requests"""
     def decorator(f):
         @wraps(f)
         def decorated_function(*args, **kwargs):
             cache_key = request.url + str(request.get_json())
             cached = response_cache.get(cache_key)
             
+            # check if we have a cached response that's still valid
             if cached and (time.time() - cached['time']) < timeout:
                 return cached['response']
             
+            # otherwise calculate fresh response
             response = f(*args, **kwargs)
             response_cache[cache_key] = {
                 'response': response,
@@ -42,7 +44,7 @@ def cache_page(timeout=5):
 
 
 def is_request_authenticated(f):
-    """Authentication decorator"""
+    """Check if request has auth header"""
     @wraps(f)
     def decorated_function(*args, **kwargs):
         auth_header = request.headers.get('Authorization')
@@ -56,33 +58,14 @@ def is_request_authenticated(f):
     return decorated_function
 
 
-# ============================================================================
-# SINGLE UNIFIED ENDPOINT - ALL ANALYTICS
-# ============================================================================
-
+# Main endpoint - handles all analysis types
 @app.route('/api/analyze', methods=['POST'])
 @is_request_authenticated
 @cache_page(CACHE_DURATION)
 def analyze():
     """
-    Single endpoint for all network consumption analytics
-    
-    Request payload must include:
-    {
-        "analysis_type": "consumption-summary" | "detailed-analysis" | "fixed-share" | 
-                         "ratio" | "trend" | "peaks" | "consistency" | "ranking" | 
-                         "temporal" | "efficiency",
-        "data": [...],  // or primary_data/secondary_data for ratio analysis
-        "start_date": "YYYY-MM-DD",
-        "end_date": "YYYY-MM-DD"
-    }
-    
-    Returns:
-    {
-        "content": { ... },
-        "message": "...",
-        "status": "success" | "error"
-    }
+    Main analysis endpoint
+    Takes analysis_type in payload and routes to appropriate handler
     """
     try:
         data = request.get_json()
@@ -103,7 +86,7 @@ def analyze():
                 'status': 'error'
             }), 400
         
-        # Route to appropriate analysis function
+        # Route to the right analysis based on type
         if analysis_type == 'consumption-summary':
             return handle_consumption_summary(data)
         
@@ -149,12 +132,8 @@ def analyze():
         }), 500
 
 
-# ============================================================================
-# ANALYSIS HANDLERS
-# ============================================================================
-
+# Handler for consumption summary
 def handle_consumption_summary(payload):
-    """Handle consumption summary analysis"""
     try:
         if 'data' not in payload or not payload['data']:
             return jsonify({
@@ -163,17 +142,18 @@ def handle_consumption_summary(payload):
                 'status': 'error'
             }), 400
         
+        # convert to dataframe
         df = pd.DataFrame(payload['data'])
         df['timestamp'] = pd.to_datetime(df['timestamp'])
         
-        # Calculate summary statistics
+        # calculate basic stats
         summary = calculate_summary_statistics(df)
         
-        # Time range
+        # get time range in epoch milliseconds
         start_ts = int(df['timestamp'].min().timestamp() * 1000)
         end_ts = int(df['timestamp'].max().timestamp() * 1000)
         
-        # Node count
+        # count unique nodes if present
         node_count = df['node'].nunique() if 'node' in df.columns else 1
         
         content = {
@@ -202,8 +182,8 @@ def handle_consumption_summary(payload):
         }), 500
 
 
+# Handler for detailed per-node analysis
 def handle_detailed_analysis(payload):
-    """Handle detailed per-node analysis"""
     try:
         if 'data' not in payload or not payload['data']:
             return jsonify({
@@ -222,7 +202,7 @@ def handle_detailed_analysis(payload):
                 'status': 'error'
             }), 400
         
-        # Group by node and calculate statistics
+        # process each node separately
         nodes = []
         for node_name in df['node'].unique():
             node_df = df[df['node'] == node_name].copy()
@@ -239,7 +219,7 @@ def handle_detailed_analysis(payload):
                 'peak_count': stats['peak_count']
             })
         
-        # Sort by total consumption
+        # sort by total consumption descending
         nodes.sort(key=lambda x: x['total_consumption_gb'], reverse=True)
         
         content = {
@@ -261,8 +241,8 @@ def handle_detailed_analysis(payload):
         }), 500
 
 
+# Handler for fixed share analysis (sanctioned vs consumed)
 def handle_fixed_share_analysis(payload):
-    """Handle fixed share (sanctioned vs consumed) analysis"""
     try:
         if 'data' not in payload or not payload['data']:
             return jsonify({
@@ -281,13 +261,13 @@ def handle_fixed_share_analysis(payload):
                 'status': 'error'
             }), 400
         
-        # Calculate comparison
+        # calculate totals
         total_sanctioned = df['sanctioned_gb'].sum()
         total_consumed = df['consumption_gb'].sum()
         difference = total_consumed - total_sanctioned
         percentage = (total_consumed / total_sanctioned * 100) if total_sanctioned > 0 else 0
         
-        # Breach analysis
+        # find breaches (when consumed > sanctioned)
         breaches = df[df['consumption_gb'] > df['sanctioned_gb']]
         breach_count = len(breaches)
         
@@ -314,8 +294,8 @@ def handle_fixed_share_analysis(payload):
         }), 500
 
 
+# Handler for ratio analysis (primary vs secondary)
 def handle_ratio_analysis(payload):
-    """Handle primary to secondary ratio analysis"""
     try:
         if 'primary_data' not in payload or 'secondary_data' not in payload:
             return jsonify({
@@ -330,17 +310,19 @@ def handle_ratio_analysis(payload):
         primary_df['timestamp'] = pd.to_datetime(primary_df['timestamp'])
         secondary_df['timestamp'] = pd.to_datetime(secondary_df['timestamp'])
         
-        # Calculate totals
+        # sum up totals
         primary_total = primary_df['consumption_gb'].sum()
         secondary_total = secondary_df['consumption_gb'].sum()
         ratio = primary_total / secondary_total if secondary_total > 0 else 0
+        
+        total = primary_total + secondary_total
         
         content = {
             'primary_consumption_gb': round(primary_total, 2),
             'secondary_consumption_gb': round(secondary_total, 2),
             'ratio': round(ratio, 2),
-            'primary_percentage': round((primary_total / (primary_total + secondary_total)) * 100, 2) if (primary_total + secondary_total) > 0 else 0,
-            'secondary_percentage': round((secondary_total / (primary_total + secondary_total)) * 100, 2) if (primary_total + secondary_total) > 0 else 0
+            'primary_percentage': round((primary_total / total) * 100, 2) if total > 0 else 0,
+            'secondary_percentage': round((secondary_total / total) * 100, 2) if total > 0 else 0
         }
         
         return jsonify({
@@ -357,8 +339,8 @@ def handle_ratio_analysis(payload):
         }), 500
 
 
+# Handler for trend analysis
 def handle_trend_analysis(payload):
-    """Handle trend analysis"""
     try:
         if 'data' not in payload or not payload['data']:
             return jsonify({
@@ -370,6 +352,7 @@ def handle_trend_analysis(payload):
         df = pd.DataFrame(payload['data'])
         df['timestamp'] = pd.to_datetime(df['timestamp'])
         
+        # run trend calculation
         trend_result = calculate_trend(df)
         
         content = {
@@ -394,8 +377,8 @@ def handle_trend_analysis(payload):
         }), 500
 
 
+# Handler for peak analysis
 def handle_peak_analysis(payload):
-    """Handle peak consumption analysis"""
     try:
         if 'data' not in payload or not payload['data']:
             return jsonify({
@@ -407,6 +390,7 @@ def handle_peak_analysis(payload):
         df = pd.DataFrame(payload['data'])
         df['timestamp'] = pd.to_datetime(df['timestamp'])
         
+        # find top peaks
         peaks = calculate_peaks(df, top_n=10)
         
         content = {
@@ -428,8 +412,8 @@ def handle_peak_analysis(payload):
         }), 500
 
 
+# Handler for consistency analysis
 def handle_consistency_analysis(payload):
-    """Handle consistency/stability analysis"""
     try:
         if 'data' not in payload or not payload['data']:
             return jsonify({
@@ -441,6 +425,7 @@ def handle_consistency_analysis(payload):
         df = pd.DataFrame(payload['data'])
         df['timestamp'] = pd.to_datetime(df['timestamp'])
         
+        # calculate consistency metrics
         consistency_result = calculate_consistency(df)
         
         content = {
@@ -465,8 +450,8 @@ def handle_consistency_analysis(payload):
         }), 500
 
 
+# Handler for ranking analysis
 def handle_ranking_analysis(payload):
-    """Handle node ranking analysis"""
     try:
         if 'data' not in payload or not payload['data']:
             return jsonify({
@@ -485,6 +470,7 @@ def handle_ranking_analysis(payload):
                 'status': 'error'
             }), 400
         
+        # calculate rankings
         rankings = calculate_rankings(df)
         
         content = {
@@ -505,8 +491,8 @@ def handle_ranking_analysis(payload):
         }), 500
 
 
+# Handler for temporal pattern analysis
 def handle_temporal_analysis(payload):
-    """Handle temporal pattern analysis"""
     try:
         if 'data' not in payload or not payload['data']:
             return jsonify({
@@ -518,6 +504,7 @@ def handle_temporal_analysis(payload):
         df = pd.DataFrame(payload['data'])
         df['timestamp'] = pd.to_datetime(df['timestamp'])
         
+        # analyze temporal patterns
         temporal_result = calculate_temporal_patterns(df)
         
         content = {
@@ -540,8 +527,8 @@ def handle_temporal_analysis(payload):
         }), 500
 
 
+# Handler for efficiency analysis
 def handle_efficiency_analysis(payload):
-    """Handle efficiency analysis"""
     try:
         if 'data' not in payload or not payload['data']:
             return jsonify({
@@ -560,6 +547,7 @@ def handle_efficiency_analysis(payload):
                 'status': 'error'
             }), 400
         
+        # calculate efficiency
         efficiency_result = calculate_efficiency(df)
         
         content = {
@@ -583,10 +571,7 @@ def handle_efficiency_analysis(payload):
         }), 500
 
 
-# ============================================================================
-# SERVER START
-# ============================================================================
-
+# Start the server
 if __name__ == '__main__':
     print("=" * 70)
     print("NETWORK CONSUMPTION ANALYTICS API")
