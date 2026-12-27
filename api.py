@@ -1,6 +1,6 @@
 """
 Network Consumption Analytics API
-Single API file - all endpoints with function block architecture
+Single unified endpoint - routes based on analysis_type in payload
 """
 
 from flask import Flask, request, jsonify
@@ -48,676 +48,562 @@ def is_request_authenticated(f):
         auth_header = request.headers.get('Authorization')
         if not auth_header:
             return jsonify({
-                'content': {},
-                'message': 'AUTHENTICATION_REQUIRED',
-                'status': 401
+                'content': None,
+                'message': 'ERROR: Authentication required',
+                'status': 'error'
             }), 401
         return f(*args, **kwargs)
     return decorated_function
 
 
 # ============================================================================
-# ENDPOINT 1: CONSUMPTION SUMMARY
+# SINGLE UNIFIED ENDPOINT - ALL ANALYTICS
 # ============================================================================
 
-@app.route('/api/consumption-summary', methods=['POST'])
+@app.route('/api/analyze', methods=['POST'])
 @is_request_authenticated
 @cache_page(CACHE_DURATION)
-def consumption_summary():
+def analyze():
     """
-    Network-wide summary statistics
+    Single endpoint for all network consumption analytics
     
-    Request: {
-        "analysis_id": <int>,
-        "periods_data": [{"timestamp": <iso>, "sanctioned_gb": <float>, "consumed_gb": <float>}],
-        "secondary_nodes_data": [{"timestamp": <iso>, "node_id": <str>, "consumption_gb": <float>}]
+    Request payload must include:
+    {
+        "analysis_type": "consumption-summary" | "detailed-analysis" | "fixed-share" | 
+                         "ratio" | "trend" | "peaks" | "consistency" | "ranking" | 
+                         "temporal" | "efficiency",
+        "data": [...],  // or primary_data/secondary_data for ratio analysis
+        "start_date": "YYYY-MM-DD",
+        "end_date": "YYYY-MM-DD"
+    }
+    
+    Returns:
+    {
+        "content": { ... },
+        "message": "...",
+        "status": "success" | "error"
     }
     """
-    
-    if request.method != 'POST':
-        return jsonify({
-            'content': {},
-            'message': 'INVALID_REQUEST',
-            'status': 400
-        }), 400
-    
     try:
         data = request.get_json()
         
-        if not data or 'periods_data' not in data:
+        if not data:
             return jsonify({
-                'content': {},
-                'message': 'INVALID_REQUEST',
-                'status': 400
+                'content': None,
+                'message': 'ERROR: No JSON payload provided',
+                'status': 'error'
             }), 400
         
-        # Convert to DataFrames
-        periods_df = pd.DataFrame(data['periods_data'])
-        periods_df['timestamp'] = pd.to_datetime(periods_df['timestamp'])
+        analysis_type = data.get('analysis_type', '').lower()
         
-        secondary_df = pd.DataFrame(data.get('secondary_nodes_data', []))
-        if not secondary_df.empty:
-            secondary_df['timestamp'] = pd.to_datetime(secondary_df['timestamp'])
+        if not analysis_type:
+            return jsonify({
+                'content': None,
+                'message': 'ERROR: analysis_type is required',
+                'status': 'error'
+            }), 400
+        
+        # Route to appropriate analysis function
+        if analysis_type == 'consumption-summary':
+            return handle_consumption_summary(data)
+        
+        elif analysis_type == 'detailed-analysis':
+            return handle_detailed_analysis(data)
+        
+        elif analysis_type == 'fixed-share':
+            return handle_fixed_share_analysis(data)
+        
+        elif analysis_type == 'ratio':
+            return handle_ratio_analysis(data)
+        
+        elif analysis_type == 'trend':
+            return handle_trend_analysis(data)
+        
+        elif analysis_type == 'peaks':
+            return handle_peak_analysis(data)
+        
+        elif analysis_type == 'consistency':
+            return handle_consistency_analysis(data)
+        
+        elif analysis_type == 'ranking':
+            return handle_ranking_analysis(data)
+        
+        elif analysis_type == 'temporal':
+            return handle_temporal_analysis(data)
+        
+        elif analysis_type == 'efficiency':
+            return handle_efficiency_analysis(data)
+        
+        else:
+            return jsonify({
+                'content': None,
+                'message': f'ERROR: Unknown analysis_type "{analysis_type}"',
+                'status': 'error'
+            }), 400
+    
+    except Exception as e:
+        return jsonify({
+            'content': None,
+            'message': f'ERROR: {str(e)}',
+            'status': 'error'
+        }), 500
+
+
+# ============================================================================
+# ANALYSIS HANDLERS
+# ============================================================================
+
+def handle_consumption_summary(payload):
+    """Handle consumption summary analysis"""
+    try:
+        if 'data' not in payload or not payload['data']:
+            return jsonify({
+                'content': None,
+                'message': 'ERROR: data array is required',
+                'status': 'error'
+            }), 400
+        
+        df = pd.DataFrame(payload['data'])
+        df['timestamp'] = pd.to_datetime(df['timestamp'])
         
         # Calculate summary statistics
-        summary_stats = calculate_summary_statistics(periods_df)
+        summary = calculate_summary_statistics(df)
         
-        # Calculate node summary if secondary data provided
-        if not secondary_df.empty:
-            node_summary = calculate_node_summary(secondary_df, periods_df)
-            summary_stats['node_summary'] = node_summary
-        else:
-            summary_stats['node_summary'] = {
-                "total_nodes": 0,
-                "nodes_responding_poorly": 0
+        # Time range
+        start_ts = int(df['timestamp'].min().timestamp() * 1000)
+        end_ts = int(df['timestamp'].max().timestamp() * 1000)
+        
+        # Node count
+        node_count = df['node'].nunique() if 'node' in df.columns else 1
+        
+        content = {
+            'total_consumption_gb': round(summary['total'], 2),
+            'average_consumption_gb': round(summary['mean'], 2),
+            'max_consumption_gb': round(summary['max'], 2),
+            'min_consumption_gb': round(summary['min'], 2),
+            'node_count': node_count,
+            'time_range': {
+                'start': start_ts,
+                'end': end_ts
             }
+        }
         
         return jsonify({
-            'content': summary_stats,
-            'message': 'DATA_FETCH_SUCCESSFUL',
-            'status': 200
-        }), 200
-        
+            'content': content,
+            'message': 'Consumption summary calculated successfully',
+            'status': 'success'
+        })
+    
     except Exception as e:
-        print(f"Error: {e}")
-        traceback.print_exc()
         return jsonify({
-            'content': {},
-            'message': 'ANALYSIS_FAILED',
-            'status': 500
+            'content': None,
+            'message': f'ERROR: {str(e)}',
+            'status': 'error'
         }), 500
 
 
-# ============================================================================
-# ENDPOINT 2: CONSUMPTION ANALYSIS
-# ============================================================================
-
-@app.route('/api/consumption-analysis', methods=['POST'])
-@is_request_authenticated
-@cache_page(CACHE_DURATION)
-def consumption_analysis():
-    """
-    Detailed per-node analysis
-    
-    Request: {
-        "analysis_id": <int>,
-        "nodes": [<str>],  // Optional - specific nodes to analyze
-        "node_data": [{"node_id": <str>, "timestamp": <iso>, "consumption_gb": <float>}],
-        "periods_data": [{"timestamp": <iso>, "sanctioned_gb": <float>, "consumed_gb": <float>}],
-        "all_nodes_data": [{"timestamp": <iso>, "node_id": <str>, "consumption_gb": <float>}]  // For correlations
-    }
-    """
-    
-    if request.method != 'POST':
-        return jsonify({
-            'content': {},
-            'message': 'INVALID_REQUEST',
-            'status': 400
-        }), 400
-    
+def handle_detailed_analysis(payload):
+    """Handle detailed per-node analysis"""
     try:
-        data = request.get_json()
-        
-        if not data or 'analysis_id' not in data:
+        if 'data' not in payload or not payload['data']:
             return jsonify({
-                'content': {},
-                'message': 'ANALYSIS_ID_REQUIRED',
-                'status': 400
+                'content': None,
+                'message': 'ERROR: data array is required',
+                'status': 'error'
             }), 400
         
-        if 'node_data' not in data or 'periods_data' not in data:
+        df = pd.DataFrame(payload['data'])
+        df['timestamp'] = pd.to_datetime(df['timestamp'])
+        
+        if 'node' not in df.columns:
             return jsonify({
-                'content': {},
-                'message': 'INVALID_REQUEST',
-                'status': 400
+                'content': None,
+                'message': 'ERROR: node field is required for detailed analysis',
+                'status': 'error'
             }), 400
         
-        # Convert to DataFrames
-        node_df = pd.DataFrame(data['node_data'])
-        node_df['timestamp'] = pd.to_datetime(node_df['timestamp'])
-        
-        periods_df = pd.DataFrame(data['periods_data'])
-        periods_df['timestamp'] = pd.to_datetime(periods_df['timestamp'])
-        
-        all_nodes_df = pd.DataFrame(data.get('all_nodes_data', []))
-        if not all_nodes_df.empty:
-            all_nodes_df['timestamp'] = pd.to_datetime(all_nodes_df['timestamp'])
-        
-        # Filter by requested nodes if specified
-        requested_nodes = data.get('nodes', None)
-        if requested_nodes:
-            node_df = node_df[node_df['node_id'].isin(requested_nodes)]
-        
-        content = []
-        
-        # Analyze each node
-        for node_id in node_df['node_id'].unique():
-            node_specific_df = node_df[node_df['node_id'] == node_id]
+        # Group by node and calculate statistics
+        nodes = []
+        for node_name in df['node'].unique():
+            node_df = df[df['node'] == node_name].copy()
+            stats = calculate_node_statistics(node_df)
             
-            # Calculate statistics
-            stats = calculate_node_statistics(node_specific_df, periods_df)
-            if stats is None:
-                continue
-            
-            # Build timeseries
-            timeseries = build_timeseries_with_gaps(node_specific_df)
-            
-            # Response to control
-            response_data = calculate_response_to_control(node_specific_df, periods_df)
-            
-            # Correlations (if all nodes data provided)
-            correlations = {}
-            if not all_nodes_df.empty:
-                node_specific_df_with_id = node_specific_df.copy()
-                node_specific_df_with_id['node_id'] = node_id
-                correlations = calculate_node_correlations(node_specific_df_with_id, all_nodes_df)
-            
-            # Violation contribution
-            violation_contrib = calculate_violation_contribution(node_specific_df, periods_df)
-            
-            content.append({
-                "node": node_id,
-                "consumption_statistics": stats,
-                "consumption_timeseries": timeseries,
-                "response_to_control": response_data,
-                "node_correlations": correlations,
-                "violation_contribution_gb": violation_contrib
+            nodes.append({
+                'node': node_name,
+                'total_consumption_gb': round(stats['total'], 2),
+                'average_consumption_gb': round(stats['mean'], 2),
+                'max_consumption_gb': round(stats['max'], 2),
+                'min_consumption_gb': round(stats['min'], 2),
+                'trend': stats['trend'],
+                'consistency_rating': stats['consistency'],
+                'peak_count': stats['peak_count']
             })
         
-        if len(content) == 0:
-            return jsonify({
-                'content': {},
-                'message': 'NO_DATA_IN_RANGE',
-                'status': 404
-            }), 404
+        # Sort by total consumption
+        nodes.sort(key=lambda x: x['total_consumption_gb'], reverse=True)
+        
+        content = {
+            'nodes': nodes,
+            'total_nodes': len(nodes)
+        }
         
         return jsonify({
             'content': content,
-            'message': 'DATA_FETCH_SUCCESSFUL',
-            'status': 200
-        }), 200
-        
+            'message': 'Detailed analysis completed successfully',
+            'status': 'success'
+        })
+    
     except Exception as e:
-        print(f"Error: {e}")
-        traceback.print_exc()
         return jsonify({
-            'content': {},
-            'message': 'ANALYSIS_FAILED',
-            'status': 500
+            'content': None,
+            'message': f'ERROR: {str(e)}',
+            'status': 'error'
         }), 500
 
 
-# ============================================================================
-# ENDPOINT 3: FIXED SHARE ANALYSIS
-# ============================================================================
-
-@app.route('/api/analysis/fixed-share', methods=['POST'])
-@is_request_authenticated
-@cache_page(CACHE_DURATION)
-def fixed_share_analysis():
-    """
-    Request: {
-        "analysis_id": <int>,
-        "secondary_nodes_data": [{"node_id": <str>, "consumption_gb": <float>}]
-    }
-    """
-    
+def handle_fixed_share_analysis(payload):
+    """Handle fixed share (sanctioned vs consumed) analysis"""
     try:
-        data = request.get_json()
-        
-        if not data or 'analysis_id' not in data:
+        if 'data' not in payload or not payload['data']:
             return jsonify({
-                'content': {},
-                'message': 'ANALYSIS_ID_REQUIRED',
-                'status': 400
+                'content': None,
+                'message': 'ERROR: data array is required',
+                'status': 'error'
             }), 400
         
-        secondary_df = pd.DataFrame(data['secondary_nodes_data'])
-        content = calculate_fixed_share(secondary_df)
+        df = pd.DataFrame(payload['data'])
+        df['timestamp'] = pd.to_datetime(df['timestamp'])
         
-        return jsonify({
-            'content': content,
-            'message': 'DATA_FETCH_SUCCESSFUL',
-            'status': 200
-        }), 200
-        
-    except Exception as e:
-        print(f"Error: {e}")
-        traceback.print_exc()
-        return jsonify({
-            'content': {},
-            'message': 'ANALYSIS_FAILED',
-            'status': 500
-        }), 500
-
-
-# ============================================================================
-# ENDPOINT 4: RATIO ANALYSIS
-# ============================================================================
-
-@app.route('/api/analysis/ratio', methods=['POST'])
-@is_request_authenticated
-@cache_page(CACHE_DURATION)
-def ratio_analysis():
-    """
-    Request: {
-        "analysis_id": <int>,
-        "nodes": [<str>],  // Optional
-        "node_data": [{"node_id": <str>, "consumption_gb": <float>}],
-        "network_sanctioned_total": <float>
-    }
-    """
-    
-    try:
-        data = request.get_json()
-        
-        if not data or 'analysis_id' not in data:
+        if 'sanctioned_gb' not in df.columns:
             return jsonify({
-                'content': {},
-                'message': 'ANALYSIS_ID_REQUIRED',
-                'status': 400
+                'content': None,
+                'message': 'ERROR: sanctioned_gb field is required',
+                'status': 'error'
             }), 400
         
-        node_df = pd.DataFrame(data['node_data'])
-        network_sanctioned = data.get('network_sanctioned_total', 0.0)
+        # Calculate comparison
+        total_sanctioned = df['sanctioned_gb'].sum()
+        total_consumed = df['consumption_gb'].sum()
+        difference = total_consumed - total_sanctioned
+        percentage = (total_consumed / total_sanctioned * 100) if total_sanctioned > 0 else 0
         
-        requested_nodes = data.get('nodes', None)
-        if requested_nodes:
-            node_df = node_df[node_df['node_id'].isin(requested_nodes)]
+        # Breach analysis
+        breaches = df[df['consumption_gb'] > df['sanctioned_gb']]
+        breach_count = len(breaches)
         
-        content = []
-        for node_id in node_df['node_id'].unique():
-            node_specific = node_df[node_df['node_id'] == node_id]
-            metrics = calculate_ratio_metrics(node_specific, network_sanctioned)
-            metrics['node'] = node_id
-            content.append(metrics)
+        content = {
+            'total_sanctioned_gb': round(total_sanctioned, 2),
+            'total_consumed_gb': round(total_consumed, 2),
+            'difference_gb': round(difference, 2),
+            'utilization_percentage': round(percentage, 2),
+            'breach_count': breach_count,
+            'status': 'over_limit' if difference > 0 else 'within_limit'
+        }
         
         return jsonify({
             'content': content,
-            'message': 'DATA_FETCH_SUCCESSFUL',
-            'status': 200
-        }), 200
-        
+            'message': 'Fixed share analysis completed successfully',
+            'status': 'success'
+        })
+    
     except Exception as e:
-        print(f"Error: {e}")
-        traceback.print_exc()
         return jsonify({
-            'content': {},
-            'message': 'ANALYSIS_FAILED',
-            'status': 500
+            'content': None,
+            'message': f'ERROR: {str(e)}',
+            'status': 'error'
         }), 500
 
 
-# ============================================================================
-# ENDPOINT 5: TREND ANALYSIS
-# ============================================================================
-
-@app.route('/api/analysis/trend', methods=['POST'])
-@is_request_authenticated
-@cache_page(CACHE_DURATION)
-def trend_analysis():
-    """
-    Request: {
-        "analysis_id": <int>,
-        "nodes": [<str>],  // Optional
-        "node_data": [{"node_id": <str>, "timestamp": <iso>, "consumption_gb": <float>}]
-    }
-    """
-    
+def handle_ratio_analysis(payload):
+    """Handle primary to secondary ratio analysis"""
     try:
-        data = request.get_json()
-        
-        if not data or 'analysis_id' not in data:
+        if 'primary_data' not in payload or 'secondary_data' not in payload:
             return jsonify({
-                'content': {},
-                'message': 'ANALYSIS_ID_REQUIRED',
-                'status': 400
+                'content': None,
+                'message': 'ERROR: primary_data and secondary_data are required',
+                'status': 'error'
             }), 400
         
-        node_df = pd.DataFrame(data['node_data'])
-        node_df['timestamp'] = pd.to_datetime(node_df['timestamp'])
+        primary_df = pd.DataFrame(payload['primary_data'])
+        secondary_df = pd.DataFrame(payload['secondary_data'])
         
-        requested_nodes = data.get('nodes', None)
-        if requested_nodes:
-            node_df = node_df[node_df['node_id'].isin(requested_nodes)]
+        primary_df['timestamp'] = pd.to_datetime(primary_df['timestamp'])
+        secondary_df['timestamp'] = pd.to_datetime(secondary_df['timestamp'])
         
-        # Calculate growth ranks
-        rank_map = rank_nodes_by_growth(node_df)
+        # Calculate totals
+        primary_total = primary_df['consumption_gb'].sum()
+        secondary_total = secondary_df['consumption_gb'].sum()
+        ratio = primary_total / secondary_total if secondary_total > 0 else 0
         
-        content = []
-        for node_id in node_df['node_id'].unique():
-            node_specific = node_df[node_df['node_id'] == node_id]
-            trend_data = calculate_trend(node_specific)
-            trend_data['node'] = node_id
-            trend_data['growth_rank'] = rank_map.get(node_id, 0)
-            content.append(trend_data)
+        content = {
+            'primary_consumption_gb': round(primary_total, 2),
+            'secondary_consumption_gb': round(secondary_total, 2),
+            'ratio': round(ratio, 2),
+            'primary_percentage': round((primary_total / (primary_total + secondary_total)) * 100, 2) if (primary_total + secondary_total) > 0 else 0,
+            'secondary_percentage': round((secondary_total / (primary_total + secondary_total)) * 100, 2) if (primary_total + secondary_total) > 0 else 0
+        }
         
         return jsonify({
             'content': content,
-            'message': 'DATA_FETCH_SUCCESSFUL',
-            'status': 200
-        }), 200
-        
+            'message': 'Ratio analysis completed successfully',
+            'status': 'success'
+        })
+    
     except Exception as e:
-        print(f"Error: {e}")
-        traceback.print_exc()
         return jsonify({
-            'content': {},
-            'message': 'ANALYSIS_FAILED',
-            'status': 500
+            'content': None,
+            'message': f'ERROR: {str(e)}',
+            'status': 'error'
         }), 500
 
 
-# ============================================================================
-# ENDPOINT 6: PEAKS ANALYSIS
-# ============================================================================
-
-@app.route('/api/analysis/peaks', methods=['POST'])
-@is_request_authenticated
-@cache_page(CACHE_DURATION)
-def peaks_analysis():
-    """
-    Request: {
-        "analysis_id": <int>,
-        "nodes": [<str>],  // Optional
-        "node_data": [{"node_id": <str>, "timestamp": <iso>, "consumption_gb": <float>}]
-    }
-    """
-    
+def handle_trend_analysis(payload):
+    """Handle trend analysis"""
     try:
-        data = request.get_json()
-        
-        if not data or 'analysis_id' not in data:
+        if 'data' not in payload or not payload['data']:
             return jsonify({
-                'content': {},
-                'message': 'ANALYSIS_ID_REQUIRED',
-                'status': 400
+                'content': None,
+                'message': 'ERROR: data array is required',
+                'status': 'error'
             }), 400
         
-        node_df = pd.DataFrame(data['node_data'])
-        node_df['timestamp'] = pd.to_datetime(node_df['timestamp'])
+        df = pd.DataFrame(payload['data'])
+        df['timestamp'] = pd.to_datetime(df['timestamp'])
         
-        requested_nodes = data.get('nodes', None)
-        if requested_nodes:
-            node_df = node_df[node_df['node_id'].isin(requested_nodes)]
+        trend_result = calculate_trend(df)
         
-        content = []
-        for node_id in node_df['node_id'].unique():
-            node_specific = node_df[node_df['node_id'] == node_id]
-            peaks_data = calculate_peaks(node_specific)
-            peaks_data['node'] = node_id
-            content.append(peaks_data)
+        content = {
+            'trend_direction': trend_result['direction'],
+            'daily_change_gb': round(trend_result['slope'], 2),
+            'r_squared': round(trend_result['r_squared'], 4),
+            'confidence': trend_result['confidence'],
+            'timeseries': build_timeseries_with_gaps(df)
+        }
         
         return jsonify({
             'content': content,
-            'message': 'DATA_FETCH_SUCCESSFUL',
-            'status': 200
-        }), 200
-        
+            'message': 'Trend analysis completed successfully',
+            'status': 'success'
+        })
+    
     except Exception as e:
-        print(f"Error: {e}")
-        traceback.print_exc()
         return jsonify({
-            'content': {},
-            'message': 'ANALYSIS_FAILED',
-            'status': 500
+            'content': None,
+            'message': f'ERROR: {str(e)}',
+            'status': 'error'
         }), 500
 
 
-# ============================================================================
-# ENDPOINT 7: CONSISTENCY ANALYSIS
-# ============================================================================
-
-@app.route('/api/analysis/consistency', methods=['POST'])
-@is_request_authenticated
-@cache_page(CACHE_DURATION)
-def consistency_analysis():
-    """
-    Request: {
-        "analysis_id": <int>,
-        "nodes": [<str>],  // Optional
-        "node_data": [{"node_id": <str>, "consumption_gb": <float>}]
-    }
-    """
-    
+def handle_peak_analysis(payload):
+    """Handle peak consumption analysis"""
     try:
-        data = request.get_json()
-        
-        if not data or 'analysis_id' not in data:
+        if 'data' not in payload or not payload['data']:
             return jsonify({
-                'content': {},
-                'message': 'ANALYSIS_ID_REQUIRED',
-                'status': 400
+                'content': None,
+                'message': 'ERROR: data array is required',
+                'status': 'error'
             }), 400
         
-        node_df = pd.DataFrame(data['node_data'])
+        df = pd.DataFrame(payload['data'])
+        df['timestamp'] = pd.to_datetime(df['timestamp'])
         
-        requested_nodes = data.get('nodes', None)
-        if requested_nodes:
-            node_df = node_df[node_df['node_id'].isin(requested_nodes)]
+        peaks = calculate_peaks(df, top_n=10)
         
-        content = []
-        for node_id in node_df['node_id'].unique():
-            node_specific = node_df[node_df['node_id'] == node_id]
-            consistency_data = calculate_consistency(node_specific)
-            consistency_data['node'] = node_id
-            content.append(consistency_data)
+        content = {
+            'peak_count': len(peaks),
+            'peaks': peaks
+        }
         
         return jsonify({
             'content': content,
-            'message': 'DATA_FETCH_SUCCESSFUL',
-            'status': 200
-        }), 200
-        
+            'message': 'Peak analysis completed successfully',
+            'status': 'success'
+        })
+    
     except Exception as e:
-        print(f"Error: {e}")
-        traceback.print_exc()
         return jsonify({
-            'content': {},
-            'message': 'ANALYSIS_FAILED',
-            'status': 500
+            'content': None,
+            'message': f'ERROR: {str(e)}',
+            'status': 'error'
         }), 500
 
 
-# ============================================================================
-# ENDPOINT 8: RANKING ANALYSIS
-# ============================================================================
-
-@app.route('/api/analysis/ranking', methods=['POST'])
-@is_request_authenticated
-@cache_page(CACHE_DURATION)
-def ranking_analysis():
-    """
-    Request: {
-        "analysis_id": <int>,
-        "node_data": [{"node_id": <str>, "consumption_gb": <float>}],
-        "periods_data": [{"timestamp": <iso>, "sanctioned_gb": <float>, "consumed_gb": <float>}]
-    }
-    """
-    
+def handle_consistency_analysis(payload):
+    """Handle consistency/stability analysis"""
     try:
-        data = request.get_json()
-        
-        if not data or 'analysis_id' not in data:
+        if 'data' not in payload or not payload['data']:
             return jsonify({
-                'content': {},
-                'message': 'ANALYSIS_ID_REQUIRED',
-                'status': 400
+                'content': None,
+                'message': 'ERROR: data array is required',
+                'status': 'error'
             }), 400
         
-        node_df = pd.DataFrame(data['node_data'])
-        periods_df = pd.DataFrame(data['periods_data'])
-        periods_df['timestamp'] = pd.to_datetime(periods_df['timestamp'])
+        df = pd.DataFrame(payload['data'])
+        df['timestamp'] = pd.to_datetime(df['timestamp'])
         
-        content = calculate_rankings(node_df, periods_df)
+        consistency_result = calculate_consistency(df)
+        
+        content = {
+            'coefficient_of_variation': round(consistency_result['cv'], 2),
+            'consistency_rating': consistency_result['rating'],
+            'stability': consistency_result['stability'],
+            'mean_consumption_gb': round(consistency_result['mean'], 2),
+            'std_deviation_gb': round(consistency_result['std'], 2)
+        }
         
         return jsonify({
             'content': content,
-            'message': 'DATA_FETCH_SUCCESSFUL',
-            'status': 200
-        }), 200
-        
+            'message': 'Consistency analysis completed successfully',
+            'status': 'success'
+        })
+    
     except Exception as e:
-        print(f"Error: {e}")
-        traceback.print_exc()
         return jsonify({
-            'content': {},
-            'message': 'ANALYSIS_FAILED',
-            'status': 500
+            'content': None,
+            'message': f'ERROR: {str(e)}',
+            'status': 'error'
         }), 500
 
 
-# ============================================================================
-# ENDPOINT 9: TEMPORAL ANALYSIS
-# ============================================================================
-
-@app.route('/api/analysis/temporal', methods=['POST'])
-@is_request_authenticated
-@cache_page(CACHE_DURATION)
-def temporal_analysis():
-    """
-    Request: {
-        "analysis_id": <int>,
-        "node_data": [{"timestamp": <iso>, "consumption_gb": <float>}]
-    }
-    """
-    
+def handle_ranking_analysis(payload):
+    """Handle node ranking analysis"""
     try:
-        data = request.get_json()
-        
-        if not data or 'analysis_id' not in data:
+        if 'data' not in payload or not payload['data']:
             return jsonify({
-                'content': {},
-                'message': 'ANALYSIS_ID_REQUIRED',
-                'status': 400
+                'content': None,
+                'message': 'ERROR: data array is required',
+                'status': 'error'
             }), 400
         
-        node_df = pd.DataFrame(data['node_data'])
-        node_df['timestamp'] = pd.to_datetime(node_df['timestamp'])
+        df = pd.DataFrame(payload['data'])
+        df['timestamp'] = pd.to_datetime(df['timestamp'])
         
-        content = calculate_temporal_patterns(node_df)
-        
-        return jsonify({
-            'content': content,
-            'message': 'DATA_FETCH_SUCCESSFUL',
-            'status': 200
-        }), 200
-        
-    except Exception as e:
-        print(f"Error: {e}")
-        traceback.print_exc()
-        return jsonify({
-            'content': {},
-            'message': 'ANALYSIS_FAILED',
-            'status': 500
-        }), 500
-
-
-# ============================================================================
-# ENDPOINT 10: EFFICIENCY ANALYSIS
-# ============================================================================
-
-@app.route('/api/analysis/efficiency', methods=['POST'])
-@is_request_authenticated
-@cache_page(CACHE_DURATION)
-def efficiency_analysis():
-    """
-    Request: {
-        "analysis_id": <int>,
-        "nodes": [<str>],  // Optional
-        "node_data": [{"node_id": <str>, "timestamp": <iso>, "consumption_gb": <float>}],
-        "periods_data": [{"timestamp": <iso>, "sanctioned_gb": <float>}],
-        "all_nodes_data": [{"node_id": <str>, "consumption_gb": <float>}]  // For proportional allocation
-    }
-    """
-    
-    try:
-        data = request.get_json()
-        
-        if not data or 'analysis_id' not in data:
+        if 'node' not in df.columns:
             return jsonify({
-                'content': {},
-                'message': 'ANALYSIS_ID_REQUIRED',
-                'status': 400
+                'content': None,
+                'message': 'ERROR: node field is required for ranking analysis',
+                'status': 'error'
             }), 400
         
-        node_df = pd.DataFrame(data['node_data'])
-        node_df['timestamp'] = pd.to_datetime(node_df['timestamp'])
+        rankings = calculate_rankings(df)
         
-        periods_df = pd.DataFrame(data['periods_data'])
-        periods_df['timestamp'] = pd.to_datetime(periods_df['timestamp'])
-        
-        all_nodes_df = pd.DataFrame(data['all_nodes_data'])
-        
-        requested_nodes = data.get('nodes', None)
-        if requested_nodes:
-            node_df = node_df[node_df['node_id'].isin(requested_nodes)]
-        
-        content = []
-        for node_id in node_df['node_id'].unique():
-            node_specific = node_df[node_df['node_id'] == node_id]
-            efficiency_data = calculate_efficiency(node_specific, periods_df, all_nodes_df)
-            efficiency_data['node'] = node_id
-            content.append(efficiency_data)
+        content = {
+            'rankings': rankings
+        }
         
         return jsonify({
             'content': content,
-            'message': 'DATA_FETCH_SUCCESSFUL',
-            'status': 200
-        }), 200
-        
+            'message': 'Ranking analysis completed successfully',
+            'status': 'success'
+        })
+    
     except Exception as e:
-        print(f"Error: {e}")
-        traceback.print_exc()
         return jsonify({
-            'content': {},
-            'message': 'ANALYSIS_FAILED',
-            'status': 500
+            'content': None,
+            'message': f'ERROR: {str(e)}',
+            'status': 'error'
+        }), 500
+
+
+def handle_temporal_analysis(payload):
+    """Handle temporal pattern analysis"""
+    try:
+        if 'data' not in payload or not payload['data']:
+            return jsonify({
+                'content': None,
+                'message': 'ERROR: data array is required',
+                'status': 'error'
+            }), 400
+        
+        df = pd.DataFrame(payload['data'])
+        df['timestamp'] = pd.to_datetime(df['timestamp'])
+        
+        temporal_result = calculate_temporal_patterns(df)
+        
+        content = {
+            'hourly_averages': temporal_result['hourly_averages'],
+            'peak_hours': temporal_result['peak_hours'],
+            'low_hours': temporal_result['low_hours']
+        }
+        
+        return jsonify({
+            'content': content,
+            'message': 'Temporal pattern analysis completed successfully',
+            'status': 'success'
+        })
+    
+    except Exception as e:
+        return jsonify({
+            'content': None,
+            'message': f'ERROR: {str(e)}',
+            'status': 'error'
+        }), 500
+
+
+def handle_efficiency_analysis(payload):
+    """Handle efficiency analysis"""
+    try:
+        if 'data' not in payload or not payload['data']:
+            return jsonify({
+                'content': None,
+                'message': 'ERROR: data array is required',
+                'status': 'error'
+            }), 400
+        
+        df = pd.DataFrame(payload['data'])
+        df['timestamp'] = pd.to_datetime(df['timestamp'])
+        
+        if 'sanctioned_gb' not in df.columns:
+            return jsonify({
+                'content': None,
+                'message': 'ERROR: sanctioned_gb field is required',
+                'status': 'error'
+            }), 400
+        
+        efficiency_result = calculate_efficiency(df)
+        
+        content = {
+            'utilization_rate': round(efficiency_result['utilization_rate'], 2),
+            'efficiency_rating': efficiency_result['rating'],
+            'waste_gb': round(efficiency_result['waste'], 2),
+            'recommendations': efficiency_result['recommendations']
+        }
+        
+        return jsonify({
+            'content': content,
+            'message': 'Efficiency analysis completed successfully',
+            'status': 'success'
+        })
+    
+    except Exception as e:
+        return jsonify({
+            'content': None,
+            'message': f'ERROR: {str(e)}',
+            'status': 'error'
         }), 500
 
 
 # ============================================================================
-# ERROR HANDLERS
+# SERVER START
 # ============================================================================
-
-@app.errorhandler(404)
-def not_found(error):
-    return jsonify({
-        'content': {},
-        'message': 'ENDPOINT_NOT_FOUND',
-        'status': 404
-    }), 404
-
-
-@app.errorhandler(500)
-def internal_error(error):
-    return jsonify({
-        'content': {},
-        'message': 'INTERNAL_SERVER_ERROR',
-        'status': 500
-    }), 500
-
 
 if __name__ == '__main__':
-    print("\n" + "="*70)
+    print("=" * 70)
     print("NETWORK CONSUMPTION ANALYTICS API")
-    print("="*70)
-    print("\n10 Endpoints - Function Block Architecture")
-    print("\nCore Endpoints:")
-    print("  POST /api/consumption-summary")
-    print("  POST /api/consumption-analysis")
-    print("\nAnalysis Endpoints:")
-    print("  POST /api/analysis/fixed-share")
-    print("  POST /api/analysis/ratio")
-    print("  POST /api/analysis/trend")
-    print("  POST /api/analysis/peaks")
-    print("  POST /api/analysis/consistency")
-    print("  POST /api/analysis/ranking")
-    print("  POST /api/analysis/temporal")
-    print("  POST /api/analysis/efficiency")
-    print("\nData is passed IN the request (no DB/CSV loading)")
-    print("All calculations done by function blocks in analytics_functions.py")
-    print("\nStarting server at http://localhost:5000")
-    print("Press Ctrl+C to stop\n")
-    
-    app.run(debug=True, host='0.0.0.0', port=5000)
+    print("=" * 70)
+    print("Single unified endpoint: POST /api/analyze")
+    print("Include 'analysis_type' in payload to route to specific analysis")
+    print("-" * 70)
+    print("Available analysis types:")
+    print("  - consumption-summary")
+    print("  - detailed-analysis")
+    print("  - fixed-share")
+    print("  - ratio")
+    print("  - trend")
+    print("  - peaks")
+    print("  - consistency")
+    print("  - ranking")
+    print("  - temporal")
+    print("  - efficiency")
+    print("=" * 70)
+    app.run(host='0.0.0.0', port=5001, debug=True)
